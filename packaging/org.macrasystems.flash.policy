@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Macra Systems</vendor>
+  <action id="org.macrasystems.flash.write">
+    <description>Write to a USB drive</description>
+    <message>Enter your password to let Macra Flash erase and write the USB drive</message>
+    <icon_name>macra-flash</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/macra-flash/macraflash/helper.py</annotate>
+  </action>
+</policyconfig>

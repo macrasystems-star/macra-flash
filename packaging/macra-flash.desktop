@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Macra Flash
+GenericName=Bootable USB Creator
+Comment=Make bootable USB drives from ISO and disk images
+Exec=macra-flash %f
+Icon=macra-flash
+Terminal=false
+StartupNotify=true
+StartupWMClass=macra-flash
+Categories=System;Utility;
+MimeType=application/x-cd-image;application/vnd.efi.iso;application/x-raw-disk-image;application/vnd.efi.img;
+Keywords=usb;iso;bootable;flash;burn;installer;format;
