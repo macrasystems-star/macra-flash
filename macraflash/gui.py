@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from macraflash import __version__, drives, images
+from macraflash import __version__, drives, engine, images
 from macraflash.drives import human
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -79,7 +79,28 @@ GLYPHS = dict(file="\uf15b", folder="\uf07c", usb="\uf8e9", refresh="\uf021", bo
               eraser="\uf12d", shield="\uf3ed", down="\uf078", back="\uf060", info="\uf05a")
 STAGES = dict(prepare="Preparing the USB", format="Formatting the USB", write="Writing to the USB",
               finish="Finishing, keep the USB plugged in", verify="Checking the USB against the image",
-              verify_windows="Checking the Windows files")
+              verify_windows="Checking the Windows files", test_write="Checking the USB: writing a test pattern",
+              test_read="Checking the USB: reading it back")
+FORMAT_CHOICES = (
+    ("exfat", "exFAT: Windows, Mac and Linux, any file size"),
+    ("fat32", "FAT32: TVs, car radios, cameras and older devices, files up to 4 GB"),
+    ("ntfs", "NTFS: mainly for Windows, any file size"),
+    ("fat", "FAT (FAT16): very old devices, USBs of 4 GB or less"),
+    ("ext4", "ext4: Linux"),
+    ("ext3", "ext3: Linux, older systems"),
+    ("ext2", "ext2: Linux, no journal, fewer writes"),
+)
+FORMAT_TOOLS = dict(exfat=("mkfs.exfat", "exfatprogs"), fat32=("mkfs.fat", "dosfstools"), fat=("mkfs.fat", "dosfstools"),
+                    ntfs=("mkfs.ntfs", "ntfs-3g"), ext4=("mkfs.ext4", "e2fsprogs"), ext3=("mkfs.ext3", "e2fsprogs"),
+                    ext2=("mkfs.ext2", "e2fsprogs"))
+FORMAT_NOTES = dict(
+    fat32="Everything on the USB will be erased. Files bigger than 4 GB will not fit.",
+    fat="Everything on the USB will be erased. Files bigger than 2 GB will not fit.",
+    ntfs="Everything on the USB will be erased. Macs can read NTFS but not write to it.",
+    ext4="Everything on the USB will be erased. Windows and Macs cannot open ext4.",
+    ext3="Everything on the USB will be erased. Windows and Macs cannot open ext3.",
+    ext2="Everything on the USB will be erased. Windows and Macs cannot open ext2.",
+)
 theme = dict(DARK)
 
 
@@ -304,7 +325,7 @@ class Window(QMainWindow):
         self.settings = QSettings("Macra Systems", "Macra Flash")
         self.info = self.proc = self.work = self.hash_work = self.drive = None
         self.threads = set()
-        self.outcome, self.restoring, self.hash_state = None, False, ""
+        self.outcome, self.restoring, self.hash_state, self.checked = None, False, "", False
         self.setWindowTitle("Macra Flash")
         self.setWindowIcon(QIcon(os.path.join(ASSETS, "macra-flash.png")))
         self.setAcceptDrops(True)
@@ -312,7 +333,7 @@ class Window(QMainWindow):
         self.setMinimumSize(600, 420)
 
         self.tabs = [Button("Create bootable USB", "bolt", lambda: self.show_page(0), "tab", "muted"),
-                     Button("Restore USB", "eraser", lambda: self.show_page(1), "tab", "muted")]
+                     Button("Format USB", "eraser", lambda: self.show_page(1), "tab", "muted")]
         for t in self.tabs:
             t.setCheckable(True)
         self.theme_button = Button("", "sun", self.toggle_theme)
@@ -397,17 +418,17 @@ class Window(QMainWindow):
         page = QWidget()
         box = QVBoxLayout(page)
         box.setContentsMargins(0, 0, 0, 0)
-        card = Card("Make a USB normal again")
-        card.add(label("Erases a bootable USB and formats it, so it can store files again.", "muted"))
+        card = Card("Format a USB")
+        card.add(label("Erases the USB and formats it, so it can store files. "
+                       "Also makes a bootable USB normal again.", "muted"))
         self.restore_picker = DrivePicker()
         self.restore_picker.changed.connect(self.refresh_state)
         self.fs = ComboBox()
-        for text, value in (("exFAT: Windows, Mac and Linux, any file size", "exfat"),
-                            ("FAT32: TVs, car radios and older devices, files up to 4 GB", "fat32"),
-                            ("NTFS: mainly for Windows", "ntfs")):
+        for value, text in FORMAT_CHOICES:
             self.fs.addItem(text, value)
         self.fs.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.fs.setAccessibleName("Format")
+        self.fs.currentIndexChanged.connect(self.format_changed)
         self.fs_name = QLineEdit("USB", maxLength=11)
         self.fs_name.setAccessibleName("Name")
         grid = QGridLayout()
@@ -418,11 +439,20 @@ class Window(QMainWindow):
         grid.addWidget(self.fs_name, 1, 1)
         grid.setColumnStretch(0, 3)
         grid.setColumnStretch(1, 1)
+        self.check_usb = CheckBox("Check the whole USB for bad sectors and a fake size (slow)")
+        self.check_usb.setToolTip("Writes to every part of the USB and reads it back before formatting.")
+        self.restore_hint = label("", "muted")
         self.restore_start = Button("Erase and format", "eraser", self.start_restore, "primary")
-        card.add(self.restore_picker, grid, row(None, self.restore_start))
+        card.add(self.restore_picker, grid, self.check_usb,
+                 row(self.restore_hint, self.restore_start, stretch=self.restore_hint))
         box.addWidget(card)
         box.addStretch(1)
         return page
+
+    def format_changed(self):
+        fs = self.fs.currentData()
+        self.fs_name.setMaxLength(engine.FORMATS[fs][1])
+        self.refresh_state()
 
     def progress_page(self):
         page = QWidget()
@@ -609,7 +639,13 @@ class Window(QMainWindow):
             problem = f"This USB is too small. The image needs {human(info.written)}."
         self.start.setEnabled(not problem)
         self.hint.setText(problem or "Everything on the USB will be erased.")
-        self.restore_start.setEnabled(bool(self.restore_picker.drive()))
+        drive, fs, problem = self.restore_picker.drive(), self.fs.currentData(), ""
+        if not drive:
+            problem = "Plug in or choose a USB drive."
+        elif fs == "fat" and drive.size - 1024 ** 2 > engine.FORMATS["fat"][2]:
+            problem = "FAT works only on USBs of 4 GB or less. Choose FAT32 or exFAT."
+        self.restore_start.setEnabled(not problem)
+        self.restore_hint.setText(problem or FORMAT_NOTES.get(fs, "Everything on the USB will be erased."))
 
     def confirm(self, drive, action, extra=""):
         box = QMessageBox(self)
@@ -646,6 +682,7 @@ class Window(QMainWindow):
             notes.insert(0, "The SHA-256 check of this image failed.")
         if not self.confirm(drive, "Erase and write", "\n".join(notes)):
             return
+        self.checked = False
         args = [info.mode, "--image", info.path, "--label", info.label]
         self.run_helper(drive, args + ([] if self.verify.isChecked() else ["--no-verify"]), False)
 
@@ -653,12 +690,15 @@ class Window(QMainWindow):
         drive, fs = self.restore_picker.drive(), self.fs.currentData()
         if not drive:
             return
-        tool, package = {"exfat": ("mkfs.exfat", "exfatprogs"), "fat32": ("mkfs.fat", "dosfstools"),
-                         "ntfs": ("mkfs.ntfs", "ntfs-3g")}[fs]
+        tool, package = FORMAT_TOOLS[fs]
         if not self.has_tool(tool):
             QMessageBox.information(self, "Macra Flash", f"Install the package {package} first.")
-        elif self.confirm(drive, "Erase and format"):
-            self.run_helper(drive, ["restore", "--filesystem", fs, "--label", self.fs_name.text()], True)
+            return
+        check = self.checked = self.check_usb.isChecked()
+        extra = "The check writes to the whole USB and reads it back. It can take an hour or more." if check else ""
+        if self.confirm(drive, "Erase and format", extra):
+            args = ["restore", "--filesystem", fs, "--label", self.fs_name.text()]
+            self.run_helper(drive, args + (["--check"] if check else []), True)
 
     @staticmethod
     def has_tool(name):
@@ -683,7 +723,7 @@ class Window(QMainWindow):
         # "=" keeps a label or serial that starts with "-" from being read as an option
         pairs, i = [args[0]], 1
         while i < len(args):
-            if args[i] == "--no-verify":
+            if args[i] in ("--no-verify", "--check"):
                 pairs.append(args[i])
                 i += 1
             else:
@@ -758,6 +798,8 @@ class Window(QMainWindow):
         self.result_icon.set(*{"done": ("ok", "ok"), "cancelled": ("info", "warn")}.get(kind, ("bad", "bad")))
         if ok and self.restoring:
             title, text = "The USB is ready to use", "It is empty and can store files again."
+            if self.checked:
+                text += " The check found no bad sectors, and the size is real."
         elif ok:
             title = "Your bootable USB is ready"
             text = "To use it, restart the computer with the USB plugged in and open the boot menu. " \
@@ -766,7 +808,7 @@ class Window(QMainWindow):
                 text += " Choose the entry marked UEFI."
         elif kind == "cancelled":
             title = "Cancelled"
-            text = "The USB may be half written. Use Restore USB to make it normal again."
+            text = "The USB may be half written. Use Format USB to make it normal again."
         else:
             title, text = "It did not work", outcome["message"]
         self.result_title.setText(title)

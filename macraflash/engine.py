@@ -415,19 +415,111 @@ def _verify_files(env, t, hashes, split, total, job):
         env.unmount(usb)
 
 
-# ----- back to normal storage --------------------------------------------------------------------------
-def restore(target, filesystem, label, job, env=None):
+# ----- format: back to normal storage ------------------------------------------------------------------
+# name: (MBR partition type, longest label, largest partition or None)
+FORMATS = {
+    "fat32": (0x0C, 11, None),
+    "fat": (0x06, 11, 4 * 1024 ** 3),
+    "exfat": (0x07, 11, None),
+    "ntfs": (0x07, 32, None),
+    "ext4": (0x83, 16, None),
+    "ext3": (0x83, 16, None),
+    "ext2": (0x83, 16, None),
+}
+STAMP = 4096
+
+
+def _human(n):
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1000
+
+
+def clean_label(text, filesystem, default="USB"):
+    if filesystem in ("fat", "fat32"):
+        return fat_label(text, default)
+    keep = "".join(c for c in text if c.isascii() and (c.isalnum() or c in "_- ")).strip()
+    return keep[:FORMATS[filesystem][1]].strip() or default
+
+
+def _pattern(base, pos, n):
+    """Different at every 4 KiB, so a drive that wraps around (a fake size) cannot pass."""
+    block = bytearray(base[:n])
+    for i in range(0, n - 7, STAMP):
+        struct.pack_into("<Q", block, i, pos + i)
+    return block
+
+
+def check_drive(t, job):
+    """Write the whole drive, then read it all back. Finds bad sectors and drives that lie about their size."""
+    base = os.urandom(CHUNK)        # new every time, so what was on the drive before cannot pass
+    fd = t.open_for_writing()
+    pos = 0
+    try:
+        job.stage("test_write")
+        pending = 0
+        while pos < t.size:
+            n = min(CHUNK, t.size - pos)
+            os.pwrite(fd, _pattern(base, pos, n), pos)
+            pos += n
+            pending += n
+            if pending >= SYNC_EVERY:
+                os.fdatasync(fd)
+                pending = 0
+            job.progress(pos, t.size)
+        os.fsync(fd)
+        job.stage("test_read")
+        t.drop_cache()
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        pos = 0
+        while pos < t.size:
+            n = min(CHUNK, t.size - pos)
+            data = os.pread(fd, n, pos)
+            want = _pattern(base, pos, n)
+            if data != want:
+                bad = next((i for i in range(0, n, t.sector) if data[i:i + t.sector] != want[i:i + t.sector]), 0)
+                raise FlashError(f"This USB is faulty or has a fake size. It says {_human(t.size)}, but errors "
+                                 f"start at {_human(pos + bad)}. Do not trust it with your files.")
+            pos += n
+            job.progress(pos, t.size)
+    except OSError as e:
+        if e.errno in (errno.EIO, errno.ENOSPC):
+            raise FlashError(f"This USB is faulty or has a fake size. It says {_human(t.size)}, but it failed "
+                             f"at {_human(pos)}. Do not trust it with your files.") from e
+        raise
+    finally:
+        os.close(fd)
+
+
+def restore(target, filesystem, label, job, env=None, check=False, owner=None):
+    """Erase the drive and make one partition with the chosen file system. owner (uid, gid) gets the top
+    folder of a Linux file system, which would otherwise belong to the administrator."""
+    if filesystem not in FORMATS:
+        raise FlashError(f"Unknown format: {filesystem}")
     env = env or Env()
-    job.stage("format")
+    kind, _, largest = FORMATS[filesystem]
+    label = clean_label(label, filesystem)
     with Target(target) as t:
+        if largest and t.size - MIB > largest:
+            raise FlashError("FAT works only on USBs of 4 GB or less. Choose FAT32 or exFAT.")
         try:
-            if filesystem == "fat32":
-                _make_fat(t, env, fat_label(label, "USB"), job)
+            if check:
+                check_drive(t, job)
+            job.stage("format")
+            offset, size = _partition(t, kind)
+            if filesystem in ("fat", "fat32"):
+                cmd = ["mkfs.fat", "-F", "32" if filesystem == "fat32" else "16", "-S", str(t.sector),
+                       "-h", str(offset // t.sector), "-n", label]
+            elif filesystem == "exfat":
+                cmd = ["mkfs.exfat", "-L", label]
+            elif filesystem == "ntfs":
+                cmd = ["mkfs.ntfs", "-Q", "-F", "-L", label]
             else:
-                cmd = {"exfat": ["mkfs.exfat", "-L"], "ntfs": ["mkfs.ntfs", "-Q", "-F", "-L"]}[filesystem]
-                offset, size = _partition(t, 0x07)
-                label = "".join(c for c in label if c.isalnum() or c in "_- ").strip()[:11] or "USB"
-                env.make_fs(t.path, offset, size, [*cmd, label], job)
+                cmd = [f"mkfs.{filesystem}", "-F", "-q", "-m", "0", "-L", label]
+                if owner:
+                    cmd += ["-E", f"root_owner={owner[0]}:{owner[1]}"]
+            env.make_fs(t.path, offset, size, cmd, job)
             job.stage("finish")
             fd = _open(t.path, os.O_RDONLY)
             try:
@@ -438,4 +530,5 @@ def restore(target, filesystem, label, job, env=None):
             raise _device_error(e) from e
 
 
-__all__ = ["Cancelled", "Env", "FlashError", "ImageError", "Job", "restore", "write_files", "write_raw"]
+__all__ = ["Cancelled", "Env", "FlashError", "FORMATS", "ImageError", "Job", "check_drive", "clean_label", "restore",
+           "write_files", "write_raw"]

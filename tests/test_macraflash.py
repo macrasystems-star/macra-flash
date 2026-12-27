@@ -273,15 +273,70 @@ class FilesTests(Base):
 
 
 class RestoreTests(Base):
+    def blkid(self, usb):
+        return subprocess.run(["blkid", "-p", "-O", str(PART), usb], capture_output=True, text=True).stdout
+
     def test_all(self):
-        for fs, kind in (("fat32", "vfat"), ("exfat", "exfat"), ("ntfs", "ntfs")):
+        for fs, kind in (("fat32", "vfat"), ("fat", "vfat"), ("exfat", "exfat"), ("ntfs", "ntfs"),
+                         ("ext4", "ext4"), ("ext3", "ext3"), ("ext2", "ext2")):
             with self.subTest(fs):
                 usb = self.usb(100)
-                engine.restore(usb, fs, "My USB", self.job, UdisksEnv())
-                out = subprocess.run(["blkid", "-p", "-O", str(PART), usb], capture_output=True, text=True).stdout
+                engine.restore(usb, fs, "My USB", self.job, UdisksEnv(), owner=(os.getuid(), os.getgid()))
+                out = self.blkid(usb)
                 self.assertIn(f'TYPE="{kind}"', out)
-                self.assertIn('LABEL="MY USB"' if fs == "fat32" else 'LABEL="My USB"', out)
+                self.assertIn('LABEL="MY USB"' if fs.startswith("fat") else 'LABEL="My USB"', out)
+                if fs == "fat":
+                    self.assertIn('VERSION="FAT16"', out)
                 self.assertIn('PTTYPE="dos"', subprocess.run(["blkid", "-p", usb], capture_output=True, text=True).stdout)
+                kind_byte = pathlib.Path(usb).read_bytes()[450]
+                self.assertEqual(kind_byte, engine.FORMATS[fs][0])
+
+    def test_ext_belongs_to_the_user(self):
+        usb = self.usb(100)
+        engine.restore(usb, "ext4", "", self.job, UdisksEnv(), owner=(os.getuid(), os.getgid()))
+        out = subprocess.run(["debugfs", "-R", "stat /", f"{usb}?offset={PART}"], capture_output=True, text=True).stdout
+        self.assertRegex(out, rf"User:\s+{os.getuid()}\s+Group:\s+{os.getgid()}\b")
+        self.assertIn('LABEL="USB"', self.blkid(usb))
+
+    def test_long_labels(self):
+        self.assertEqual(engine.clean_label("A very long name for my USB", "ntfs"), "A very long name for my USB")
+        self.assertEqual(engine.clean_label("A very long name for my USB", "ext4"), "A very long name")
+        self.assertEqual(engine.clean_label("Kazi ya ofisi", "fat"), "KAZI YA OFI")
+        self.assertEqual(engine.clean_label("--", "exfat"), "--")
+        self.assertEqual(engine.clean_label("ébè", "exfat"), "b")
+
+    def test_fat_needs_a_small_usb(self):
+        usb = self.usb(10)
+        with open(usb, "r+b") as f:
+            f.truncate(5 * 1024 ** 3)
+        with self.assertRaisesRegex(engine.FlashError, "4 GB or less"):
+            engine.restore(usb, "fat", "", self.job, UdisksEnv())
+
+    def test_check_passes_on_a_good_usb(self):
+        usb = self.usb(70)
+        events = []
+        engine.restore(usb, "exfat", "", engine.Job(lambda **kw: events.append(kw)), UdisksEnv(), check=True)
+        stages = [e["stage"] for e in events if e["event"] == "stage"]
+        self.assertEqual(stages[:3], ["test_write", "test_read", "format"])
+        self.assertIn('TYPE="exfat"', self.blkid(usb))
+
+    def test_check_finds_a_fake_size(self):
+        usb = self.usb(70)
+        real = os.pread
+        half = 32 * MIB
+
+        def wraps(fd, n, pos):      # a drive that is really 32 MB: past that, it hands back the start again
+            return real(fd, n, pos % half) if pos >= half else real(fd, n, pos)
+        with mock.patch.object(engine.os, "pread", wraps):
+            with self.assertRaisesRegex(engine.FlashError, r"fake size.*errors start at 33\.6 MB"):
+                engine.restore(usb, "exfat", "", self.job, UdisksEnv(), check=True)
+
+    def test_check_cancel(self):
+        usb = self.usb(70)
+        job = engine.Job()
+        job.cancel.set()
+        with self.assertRaises(engine.Cancelled):
+            engine.restore(usb, "exfat", "", job, UdisksEnv(), check=True)
 
 
 class DriveTests(unittest.TestCase):

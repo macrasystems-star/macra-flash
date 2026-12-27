@@ -27,7 +27,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Maintainer: Macra Systems <227773152+macrasystems-star@users.noreply.github.com>
-Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, libxcb-cursor0, pkexec, polkitd, util-linux, mount, udisks2, dosfstools, exfatprogs, ntfs-3g, wimtools, 7zip, xz-utils, zstd
+Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, libxcb-cursor0, pkexec, polkitd, util-linux, mount, udisks2, dosfstools, exfatprogs, ntfs-3g, e2fsprogs, wimtools, 7zip, xz-utils, zstd
 Description: Make bootable USB drives from ISO and disk images
  Writes Linux, MacraOS and Windows images to USB drives and SD cards,
  checks them afterwards, and turns them back into normal storage.

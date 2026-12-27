@@ -5,7 +5,8 @@ Make bootable USB drives from ISO and disk images. For MacraOS and other Debian 
 - Linux, MacraOS and other images: ISO, IMG, and XZ, GZ, BZ2, ZST or ZIP compressed
 - Windows 8, 10 and 11 installers (64-bit, UEFI), with install.wim files over 4 GB split automatically
 - Checks the USB after writing, and the SHA-256 of the download before
-- Restore USB: turns a bootable USB back into normal storage (exFAT, FAT32 or NTFS)
+- Format USB: exFAT, FAT32, NTFS, FAT (FAT16), ext4, ext3 or ext2. Also turns a bootable USB back into normal storage
+- Optional full check before formatting: writes to the whole USB and reads it back, to find bad sectors and fake sizes
 - Only offers USB drives and SD cards, never the drive the system runs from
 
 ![Macra Flash](assets/screenshot.png)
@@ -19,7 +20,7 @@ name and size before you confirm.
 On MacraOS or Debian 13, download the `.deb` from the
 [releases page](https://github.com/macrasystems-star/macra-flash/releases), then:
 
-    sudo apt install ./macra-flash_1.0.0_all.deb
+    sudo apt install ./macra-flash_1.1.0_all.deb
 
 Other systems are not tested.
 

@@ -7,6 +7,7 @@ Prints one JSON object per line. It stops when "cancel" arrives on stdin, or whe
 import argparse
 import json
 import os
+import pwd
 import signal
 import subprocess
 import sys
@@ -41,6 +42,15 @@ def release(drive):
             raise engine.FlashError("The USB is in use. Close the files and folders open on it, then try again.")
 
 
+def owner():
+    """The person who typed the password: pkexec says who it was."""
+    try:
+        uid = int(os.environ["PKEXEC_UID"])
+        return uid, pwd.getpwuid(uid).pw_gid
+    except (KeyError, ValueError):
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["raw", "files", "restore"])
@@ -49,7 +59,8 @@ def main():
     ap.add_argument("--serial", default="")
     ap.add_argument("--image")
     ap.add_argument("--label", default="")
-    ap.add_argument("--filesystem", choices=["fat32", "exfat", "ntfs"], default="exfat")
+    ap.add_argument("--filesystem", choices=sorted(engine.FORMATS), default="exfat")
+    ap.add_argument("--check", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
     args = ap.parse_args()
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
@@ -84,7 +95,7 @@ def main():
         elif args.action == "files":
             engine.write_files(args.image, drive.path, job, verify=not args.no_verify, label=args.label)
         else:
-            engine.restore(drive.path, args.filesystem, args.label, job)
+            engine.restore(drive.path, args.filesystem, args.label, job, check=args.check, owner=owner())
         emit(event="done")
         return 0
     except engine.Cancelled:

@@ -116,6 +116,26 @@ echo '{"event":"progress","done":2400000000,"total":8000000000}'; sleep 1; echo 
         self.wait(lambda: self.w.pages.currentIndex() == 3)
         self.assertIn("--filesystem=exfat", (self.dir / "args").read_text())
 
+    def test_format_choices(self):
+        self.w.show_page(1)
+        self.w.fs.setCurrentIndex(self.w.fs.findData("fat"))
+        self.assertFalse(self.w.restore_start.isEnabled())       # the test USB is 16 GB
+        self.assertIn("4 GB or less", self.w.restore_hint.text())
+        self.w.fs.setCurrentIndex(self.w.fs.findData("ntfs"))
+        self.assertEqual(self.w.fs_name.maxLength(), 32)
+        self.w.fs.setCurrentIndex(self.w.fs.findData("ext4"))
+        self.assertTrue(self.w.restore_start.isEnabled())
+        self.assertEqual(self.w.fs_name.maxLength(), 16)
+        self.w.check_usb.setChecked(True)
+        self.shot("8-format-ext4")
+        self.pkexec("""echo '{"event":"done"}'""")
+        self.w.start_restore()
+        self.wait(lambda: self.w.pages.currentIndex() == 3)
+        args = (self.dir / "args").read_text()
+        self.assertIn("--filesystem=ext4", args)
+        self.assertIn("--check", args)
+        self.assertIn("no bad sectors", self.w.result_text.text())
+
     def test_hash(self):
         (self.dir / "macraos-0.1.img.sha256").write_text("0" * 64 + "  macraos-0.1.img\n")
         self.load()
